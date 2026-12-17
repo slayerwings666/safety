@@ -2997,17 +2997,76 @@
       return date.toISOString().slice(0, 10) === value ? date : null;
     }
 
-    function isSopStillDefault() {
-      const rows = Array.from(document.querySelectorAll('#sop_tbody tr'));
-      if (rows.length !== 3) return false;
-      return rows.every(row => {
-        const inputs = row.querySelectorAll('input');
-        if (inputs.length < 7) return false;
-        return [1, 4, 6].every(idx =>
-          inputs[idx].defaultValue.trim() !== '' &&
-          inputs[idx].value.trim() === inputs[idx].defaultValue.trim()
-        );
+    // SOP 기본 예시 문구 목록 (임시저장 불러오기·행 추가/삭제 후에도 정확히 대조)
+    const DEFAULT_SOP_SAMPLE_SET = new Set([
+      '작업구획 설정, 공도구 점검 및 자재 반입',
+      '자재 운반 중 발 찍힘, 이동통로 걸려 넘어짐',
+      '안전화 착용, 2인 1조 운반, 작업구역 라바콘 구획',
+      '주요 설비 설치·보수 및 화기/고소 작업',
+      '불티 비산 화재, 추락 및 회전체 끼임',
+      '방화포·소화기 비치, 안전대 고리 체결, 작업지휘자 상주',
+      '폐기물 반출, 잔불 확인 및 주변 청소',
+      '잔여 불씨에 의한 화재, 미정리 자재 전도',
+      '작업 종료 후 30분 이상 잔불 감시, 통로 원상복구'
+    ]);
+
+    const SOP_CHECK_COLS = [
+      { idx: 1, label: '작업내용' },
+      { idx: 4, label: '예상 위험요소' },
+      { idx: 6, label: '안전대책' }
+    ];
+
+    function clearSopErrorHighlights() {
+      document.querySelectorAll('#sop_tbody input.sop-err-cell').forEach(el => {
+        el.classList.remove('sop-err-cell');
+        el.style.borderColor = '';
+        el.style.backgroundColor = '';
       });
+    }
+
+    // 예시 문구 잔존 또는 빈칸인 SOP 셀을 전수 검사하여 목록 반환
+    function findInvalidSopCells() {
+      clearSopErrorHighlights();
+      const rows = Array.from(document.querySelectorAll('#sop_tbody tr'));
+      const issues = [];
+
+      rows.forEach((row, rIdx) => {
+        const inputs = row.querySelectorAll('input');
+        if (inputs.length < 7) return;
+        const stepTitle = inputs[0].value.trim() || `${rIdx + 1}번째 행`;
+
+        SOP_CHECK_COLS.forEach(({ idx, label }) => {
+          const inp = inputs[idx];
+          const val = inp.value.trim();
+          const isSample = DEFAULT_SOP_SAMPLE_SET.has(val);
+          const isEmpty = val === '';
+
+          if (isSample || isEmpty) {
+            inp.classList.add('sop-err-cell');
+            inp.style.borderColor = '#ef4444';
+            inp.style.backgroundColor = '#fef2f2';
+            inp.addEventListener('input', () => {
+              inp.classList.remove('sop-err-cell');
+              inp.style.borderColor = '';
+              inp.style.backgroundColor = '';
+            }, { once: true });
+
+            issues.push({
+              input: inp,
+              rowNum: rIdx + 1,
+              stepTitle,
+              colLabel: label,
+              reason: isSample ? '기본 예시 그대로' : '미입력(빈칸)'
+            });
+          }
+        });
+      });
+
+      return issues;
+    }
+
+    function isSopStillDefault() {
+      return findInvalidSopCells().length > 0;
     }
 
     function validateIntegrated(options = {}) {
@@ -3058,21 +3117,36 @@
         }
       }
 
-      if (!options.skipSopDefaultCheck && isSopStillDefault()) {
-        showNoticeModal({
-          title: '3. 안전작업 절차(SOP) 수정 필요',
-          message: '안전작업 절차(SOP) 및 위험성 평가가 기본 작성 예시 그대로입니다.\n실제 공사 내용에 맞게 수정한 뒤 결과페이지를 생성해 주세요.',
-          buttonText: '확인 · SOP 수정하기',
-          onClose: () => {
-            const firstSopInput = document.querySelector('#sop_tbody tr td:nth-child(2) input') || document.querySelector('#sop_tbody input');
-            if (firstSopInput) {
-              firstSopInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              firstSopInput.focus();
-              firstSopInput.select();
+      if (!options.skipSopDefaultCheck) {
+        const sopIssues = findInvalidSopCells();
+        if (sopIssues.length > 0) {
+          const first = sopIssues[0];
+          const affectedRows = [...new Set(sopIssues.map(i => `${i.rowNum}행(${i.stepTitle})`))];
+          const sampleCount = sopIssues.filter(i => i.reason === '기본 예시 그대로').length;
+          const emptyCount = sopIssues.length - sampleCount;
+
+          const detailParts = [];
+          if (sampleCount > 0) detailParts.push(`예시 미수정 ${sampleCount}칸`);
+          if (emptyCount > 0) detailParts.push(`미입력(빈칸) ${emptyCount}칸`);
+
+          showNoticeModal({
+            title: '3. 안전작업 절차(SOP) 수정 필수',
+            message:
+              `기본 작성 예시 또는 미입력 항목이 남아 있어 결과페이지를 생성할 수 없습니다.\n` +
+              `• 확인 필요 위치: ${affectedRows.join(', ')}\n` +
+              `• 미완료 항목: ${detailParts.join(' / ')} (첫 번째 위치: ${first.rowNum}행 '${first.colLabel}')`,
+            tipHtml:
+              `<div>• 기본 예시 문구가 <strong>단 1줄(1칸)이라도 그대로 남아 있으면</strong> 다음 단계로 진행할 수 없습니다.</div>` +
+              `<div>• 빨간색으로 표시된 <strong>작업내용 · 예상 위험요소 · 안전대책</strong>을 실제 공사 내용에 맞게 모두 수정하거나, 사용하지 않는 예시 행은 삭제해 주세요.</div>`,
+            buttonText: '확인 · 해당 항목 수정하기',
+            onClose: () => {
+              first.input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              first.input.focus();
+              first.input.select();
             }
-          }
-        });
-        return false;
+          });
+          return false;
+        }
       }
 
       return true;
